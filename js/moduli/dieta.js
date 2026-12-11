@@ -507,21 +507,18 @@ async function piano(el, ctx) {
 // ================================================================ HOME
 async function riepilogo(ctx) {
   const diete = await leggiDiete(ctx.db);
-  if (!diete.length) {
+  const attuale = dietaDel(diete, oggi());
+  if (!attuale) {
     return h("div", { class: "corpo-home" },
-      h("p", { class: "nota" }, "Inserisci la dieta del nutrizionista per iniziare."),
+      h("p", { class: "nota" }, "Inserisci la dieta del nutrizionista per averla sempre a portata di mano."),
       h("a", { class: "bottone", href: "#/dieta/piano" }, "Inserisci la dieta"));
   }
-  const giorni = await leggiGiorni(ctx.db);
-  const pasti = pastiDelGiorno(oggi(), giorni, diete);
-  const stati = giorni.get(oggi())?.stati || {};
-  const segnati = pasti.filter((p) => stati[p]).length;
-  const sett = percentuale(lunediDi(oggi()), oggi(), giorni, diete);
+  const pasti = pastiDi(attuale);
   return h("div", { class: "corpo-home" },
-    h("div", { class: "due-colonne" },
-      h("div", {}, h("span", { class: "etichetta" }, "Pasti segnati oggi"), h("span", { class: "cifra" }, `${segnati} di ${pasti.length}`)),
-      h("div", {}, h("span", { class: "etichetta" }, "Questa settimana"), h("span", { class: "cifra" }, percentualeTesto(sett)))),
-    h("a", { class: "bottone", href: "#/dieta/oggi" }, "Segna i pasti"));
+    h("div", {},
+      h("span", { class: "etichetta" }, `${attuale.nome}, dal ${dataBreve(attuale.dataInizio)}`),
+      h("span", { class: "riga-sotto" }, pasti.length ? pasti.join(", ") : "Nessun pasto inserito")),
+    h("a", { class: "bottone", href: "#/dieta/piano" }, "Apri la dieta"));
 }
 
 export default {
@@ -529,9 +526,11 @@ export default {
   nome: "Dieta",
   colore: "var(--dieta)",
   icona: '<svg viewBox="0 0 24 24"><path d="M12 20.5c-4.2 0-7-3-7-7.2C5 9.6 7.4 7 10.2 7c.8 0 1.3.3 1.8.3s1-.3 1.8-.3C16.6 7 19 9.6 19 13.3c0 4.2-2.8 7.2-7 7.2z"/><path d="M12 7.3c0-2 .9-3.5 2.6-4.3"/></svg>',
+  // La checklist dei pasti (Oggi, Andamento) è nascosta: per riattivarla rimetti qui le due righe
+  //   { id: "oggi", nome: "Oggi", render: oggiSezione },
+  //   { id: "andamento", nome: "Andamento", render: andamento },
+  // I giorni già segnati restano salvati.
   sezioni: [
-    { id: "oggi", nome: "Oggi", render: oggiSezione },
-    { id: "andamento", nome: "Andamento", render: andamento },
     { id: "piano", nome: "Piano", render: piano },
   ],
   riepilogo,

@@ -154,19 +154,31 @@ export async function conferma(testo) {
  * Grafico a linee in SVG. punti: [{x: "AAAA-MM-GG", y: numero}]
  * L'asse verticale NON parte da zero: si vedono anche le piccole variazioni.
  */
-export function graficoLinea(punti, { unita = "", formato = numero } = {}) {
+export function graficoLinea(punti, opzioni = {}) {
+  return graficoLinee([{ punti }], opzioni);
+}
+
+/**
+ * Più linee nello stesso grafico, con la stessa scala (es. peso di casa e peso del nutrizionista).
+ *   serie: [{ nome, punti: [{x, y}], classe }]   classe: "" (colore principale) oppure "b" (secondo colore)
+ * Una serie con un solo punto viene mostrata come un punto isolato.
+ */
+export function graficoLinee(serie, { unita = "", formato = numero } = {}) {
   const L = 340, A = 170, sx = 36, dx = 14, su = 14, giu = 26;
-  if (punti.length < 2) {
+  const piene = serie.filter((x) => x.punti.length);
+  const tutti = piene.flatMap((x) => x.punti);
+  if (tutti.length < 2) {
     return h("p", { class: "nota-grafico" }, "Il grafico comparirà dalla seconda registrazione.");
   }
-  const ys = punti.map((p) => p.y);
+  const ys = tutti.map((p) => p.y);
   let min = Math.min(...ys), max = Math.max(...ys);
   if (min === max) { min -= 1; max += 1; }
   const margine = (max - min) * 0.15;
   min -= margine; max += margine;
 
-  const t0 = daISO(punti[0].x).getTime();
-  const t1 = daISO(punti.at(-1).x).getTime();
+  const date = tutti.map((p) => p.x).sort();
+  const t0 = daISO(date[0]).getTime();
+  const t1 = daISO(date.at(-1)).getTime();
   const X = (iso) => sx + ((daISO(iso).getTime() - t0) / (t1 - t0 || 1)) * (L - sx - dx);
   const Y = (v) => su + (1 - (v - min) / (max - min)) * (A - su - giu);
 
@@ -177,8 +189,8 @@ export function graficoLinea(punti, { unita = "", formato = numero } = {}) {
     if (testo !== undefined) el.textContent = testo;
     return el;
   };
-  const svg = s("svg", { viewBox: `0 0 ${L} ${A}`, class: "grafico", role: "img",
-    "aria-label": `Andamento da ${formato(punti[0].y)} a ${formato(punti.at(-1).y)} ${unita}` });
+  const descrizione = piene.map((x) => `${x.nome ? x.nome + ": " : ""}da ${formato(x.punti[0].y)} a ${formato(x.punti.at(-1).y)} ${unita}`).join("; ");
+  const svg = s("svg", { viewBox: `0 0 ${L} ${A}`, class: "grafico", role: "img", "aria-label": descrizione });
 
   // 3 linee guida orizzontali con il valore
   for (let i = 0; i < 3; i++) {
@@ -187,17 +199,27 @@ export function graficoLinea(punti, { unita = "", formato = numero } = {}) {
     svg.append(s("text", { x: sx - 6, y: Y(v) + 3.5, class: "asse", "text-anchor": "end" }, formato(v)));
   }
   // date: prima e ultima
-  svg.append(s("text", { x: sx, y: A - 6, class: "asse" }, dataBreve(punti[0].x)));
-  svg.append(s("text", { x: L - dx, y: A - 6, class: "asse", "text-anchor": "end" }, dataBreve(punti.at(-1).x)));
+  svg.append(s("text", { x: sx, y: A - 6, class: "asse" }, dataBreve(date[0])));
+  svg.append(s("text", { x: L - dx, y: A - 6, class: "asse", "text-anchor": "end" }, dataBreve(date.at(-1))));
 
-  const d = punti.map((p, i) => `${i ? "L" : "M"}${X(p.x).toFixed(1)},${Y(p.y).toFixed(1)}`).join(" ");
-  svg.append(s("path", { d, class: "linea" }));
-  punti.forEach((p, i) => {
-    const ultimo = i === punti.length - 1;
-    svg.append(s("circle", { cx: X(p.x), cy: Y(p.y), r: ultimo ? 4 : 2.5, class: ultimo ? "punto ultimo" : "punto" }));
-  });
-  return svg;
+  for (const x of piene) {
+    const punti = [...x.punti].sort((a, b) => a.x.localeCompare(b.x));
+    const classe = x.classe ? ` ${x.classe}` : "";
+    if (punti.length > 1) {
+      const d = punti.map((p, i) => `${i ? "L" : "M"}${X(p.x).toFixed(1)},${Y(p.y).toFixed(1)}`).join(" ");
+      svg.append(s("path", { d, class: `linea${classe}` }));
+    }
+    punti.forEach((p, i) => {
+      const ultimo = i === punti.length - 1;
+      svg.append(s("circle", { cx: X(p.x), cy: Y(p.y), r: ultimo ? 4 : 2.5, class: `punto${ultimo ? " ultimo" : ""}${classe}` }));
+    });
+  }
+  if (piene.length < 2) return svg;
+  // Legenda, se le linee sono più di una
+  return h("div", { class: "grafico-con-legenda" }, svg,
+    h("div", { class: "legenda" }, piene.map((x) => h("span", { class: `voce-linea${classe(x)}` }, x.nome))));
 }
+const classe = (x) => (x.classe ? ` ${x.classe}` : "");
 
 /** Barre affiancate per mese: dati [{etichetta, a, b}] (a = entrate, b = uscite). */
 export function graficoBarre(dati, { formato = euro } = {}) {

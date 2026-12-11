@@ -17,6 +17,7 @@
   --abitudini: #a3366f;   /* lampone */
   --dieta: #b4531a;       /* arancio carota */
   --produttivita: #c0392b; /* rosso pomodoro */
+  --serie-b: #0e8a75;     /* seconda linea dei grafici (es. bilancia di casa) */
   --entrata: #0e7a6b;
   --uscita: #b6432f;
   --buono: #1b7f47;
@@ -46,6 +47,7 @@
     --abitudini: #f08fc4;
     --dieta: #f2a36b;
     --produttivita: #f08a7a;
+    --serie-b: #4fd1b8;
     --entrata: #3fc4b0;
     --uscita: #f08a75;
     --buono: #5fd394;
@@ -900,3 +902,28 @@ body.lampeggio { animation: lampeggio 1.2s ease-in-out 2; }
 .tre-colonne .nota, .due-colonne .nota { display: block; }
 .avvia-recupero { white-space: nowrap; }
 .avviso-recupero { margin: -4px 0 0; font-size: 13px; color: var(--cattivo); }
+
+/* ---------------------------------------------------------------- palestra: vista carichi */
+.carico-riga { padding: 12px 16px; display: flex; flex-direction: column; gap: 10px; }
+.carico-testa { display: flex; align-items: flex-start; gap: 12px; }
+.carico-ultimo { display: flex; flex-direction: column; align-items: flex-end; text-align: right; flex: none; }
+.carico-ultimo .cifra { font-size: 19px; }
+.carico-ultimo .variazione { font-size: 13px; }
+.carico-azioni { display: flex; gap: 8px; }
+.carico-azioni .aggiorna-carico { flex: 1; min-height: 40px; padding: 8px 12px; font-size: 15px; width: auto; }
+.recupero-piccolo {
+  min-height: 40px; padding: 8px 12px; border: 1px solid var(--linea); border-radius: 12px;
+  background: none; color: var(--accento); font: 600 15px var(--numeri); font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.carico-riga .modifica { margin: 0 -16px -12px; }
+.carico-riga .avviso-recupero { margin: 0; }
+
+/* ---------------------------------------------------------------- grafico con due linee */
+.grafico .linea.b { stroke: var(--serie-b); stroke-dasharray: 5 4; }
+.grafico .punto.b { fill: var(--serie-b); }
+.grafico-con-legenda { display: flex; flex-direction: column; gap: 8px; }
+.legenda .voce-linea::before {
+  content: ""; display: inline-block; width: 16px; height: 3px; border-radius: 2px;
+  margin-right: 6px; vertical-align: middle; background: var(--accento);
+}
+.legenda .voce-linea.b::before { background: repeating-linear-gradient(90deg, var(--serie-b) 0 5px, transparent 5px 8px); }

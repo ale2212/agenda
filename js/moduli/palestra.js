@@ -10,7 +10,7 @@
 // =============================================================================
 
 import { h, numero, oggi, dataBreve, giorniFa, leggiNumero, avviso, segmenti, campo,
-         inputNumero, vuoto, conferma, graficoLinea, formModifica,
+         inputNumero, vuoto, conferma, graficoLinea, graficoLinee, formModifica,
          nuovoId, spostaNelGruppo, intestazioneModificabile, bottoniSposta } from "../ui.js";
 import * as timer from "../timer.js";
 
@@ -22,6 +22,8 @@ const MISURE_DB = "palestra.misure";
 
 // Per aggiungere una misura (es. braccio) basta una riga qui.
 // meglio: "su" = aumento in verde, "giu" = diminuzione in verde, null = neutro
+// Il peso della bilancia di casa è salvato a parte ("peso_casa"), così resta distinto da quello del nutrizionista
+const PESO_CASA = "peso_casa";
 const MISURE = [
   { chiave: "peso", nome: "Peso", unita: "kg", meglio: null },
   { chiave: "massa_muscolare", nome: "Massa muscolare", unita: "kg", meglio: "su" },
@@ -31,10 +33,9 @@ const MISURE = [
 
 // ---------------------------------------------------------------- stato pagina
 let schedaScelta = null;
-let giornoScelto = null;
 let esercizioScelto = null;
-let bozzaAllenamento = { data: oggi(), valori: {}, serie: {} }; // serie: id esercizio → serie completate
 let bozzaMisure = { data: oggi(), valori: {} };
+let bozzaPesata = { data: oggi(), peso: "" };
 let bozzaEsercizio = { giorno: "", nome: "", serie: "3", ripetizioni: "8-10", recupero: "", note: "" };
 
 const chiave = (nome) => nome.trim().toLowerCase();
@@ -87,8 +88,13 @@ function variazione(delta, unita, meglio) {
   return h("span", { class: classe }, `${delta > 0 ? "+" : "−"}${numero(Math.abs(delta))} ${unita}`);
 }
 
-// ================================================================ ALLENAMENTO
-async function allenamento(el, ctx) {
+// ================================================================ CARICHI
+// Vista semplice: le schede con l'ultimo carico di ogni esercizio, in qualunque ordine li fai.
+// Quando alzi il carico tocchi "Aggiorna": il nuovo valore vale da oggi (e finisce nei Progressi).
+let inAggiornamento = null;   // id dell'esercizio con il modulo di aggiornamento aperto
+let giornoVisto = "tutti";
+
+async function carichi(el, ctx) {
   const schede = await leggiSchede(ctx.db);
   if (!schede.length) {
     el.append(vuoto("Prima inserisci la scheda del tuo trainer.",
@@ -102,129 +108,93 @@ async function allenamento(el, ctx) {
       h("a", { class: "bottone", href: "#/palestra/schede" }, "Aggiungi esercizi")));
     return;
   }
-  const giorno = giorni.includes(giornoScelto) ? giornoScelto : giorni[0];
-  const registro = await leggiRegistro(ctx.db);
-  const precedenti = ultimePerEsercizio(registro, bozzaAllenamento.data);
-  const diOggi = registro.filter((r) => r.data === bozzaAllenamento.data);
+  const registro = await leggiRegistro(ctx.db);   // dal più recente
+  const storicoDi = (nome) => registro.filter((r) => chiave(r.esercizio) === chiave(nome));
 
   if (schede.length > 1) {
     el.append(campo("Scheda", h("select", {
-      onchange: (e) => { schedaScelta = Number(e.target.value); giornoScelto = null; ctx.ricarica(); },
+      onchange: (e) => { schedaScelta = Number(e.target.value); inAggiornamento = null; ctx.ricarica(); },
     }, schede.map((s) => h("option", { value: s.id, selected: s.id === scheda.id }, s.nome)))));
   }
-
-  el.append(
-    segmenti(giorni.map((g) => ({ valore: g, etichetta: g })), giorno,
-      (g) => { giornoScelto = g; ctx.ricarica(); }, { nome: "giorno" }),
-    h("div", { class: "riga-data" },
-      campo("Data", h("input", { type: "date", value: bozzaAllenamento.data,
-        onchange: (e) => { bozzaAllenamento.data = e.target.value || oggi(); ctx.ricarica(); } }))));
-
-  const esercizi = scheda.esercizi.filter((e) => e.giorno === giorno);
-  const lista = h("div", { class: "esercizi" });
-
-  for (const es of esercizi) {
-    const valori = (bozzaAllenamento.valori[es.id] ||= { carico: "", ripetizioni: "", note: "" });
-    const prima = precedenti[chiave(es.nome)];
-    const giaFatto = diOggi.filter((r) => chiave(r.esercizio) === chiave(es.nome));
-
-    const inputCarico = inputNumero({
-      class: "carico", placeholder: "—",
-      value: valori.carico, "aria-label": `Carico per ${es.nome} in kg`,
-      oninput: (e) => (valori.carico = e.target.value),
-    });
-
-    // Recupero: tempo letto dalla scheda ("90"", "2'", "1'30"...), altrimenti 90 secondi
-    const letti = timer.leggiDurata(es.recupero);
-    const secondi = letti || RECUPERO_PREDEFINITO;
-    // Se nella scheda c'è scritto qualcosa che non capisco, lo dico invece di usare 1:30 in silenzio
-    const nonCapito = es.recupero && !letti
-      ? h("p", { class: "avviso-recupero" },
-          `Non riesco a leggere il recupero "${es.recupero}": uso ${timer.formato(RECUPERO_PREDEFINITO * 1000)}. ` +
-          "Correggilo nella scheda, per esempio 2'30\" oppure 90\".")
-      : null;
-    const totaleSerie = Number(es.serie) || null;
-    const contatore = h("span", { class: "serie-fatte" });
-    const mostraSerie = () => {
-      const n = bozzaAllenamento.serie[es.id] || 0;
-      contatore.textContent = totaleSerie ? `Serie ${n}/${totaleSerie}` : `Serie ${n}`;
-    };
-    mostraSerie();
-    const recupero = h("div", { class: "recupero" },
-      contatore,
-      h("button", { type: "button", class: "serie-meno", "aria-label": `Una serie in meno per ${es.nome}`,
-        onclick: () => { bozzaAllenamento.serie[es.id] = Math.max(0, (bozzaAllenamento.serie[es.id] || 0) - 1); mostraSerie(); } }, "−"),
-      h("button", { type: "button", class: "avvia-recupero", "aria-label": `Serie finita: conta la serie e avvia il recupero di ${es.nome}`,
-        onclick: () => {
-          // Finita una serie: la conto e faccio partire il recupero
-          bozzaAllenamento.serie[es.id] = Math.min(totaleSerie || 99, (bozzaAllenamento.serie[es.id] || 0) + 1);
-          mostraSerie();
-          timer.sbloccaAudio();
-          timer.avvia("recupero", secondi * 1000, {
-            etichetta: `Recupero: ${es.nome}`, link: "#/palestra/allenamento", controlli: "regola",
-          });
-        } },
-        h("span", { "aria-hidden": "true" }, "▶ "), `Recupero ${timer.formato(secondi * 1000)}`));
-
-    lista.append(h("article", { class: "esercizio" },
-      h("header", {},
-        h("h3", {}, es.nome),
-        h("p", { class: "obiettivo" }, obiettivo(es)),
-        es.note ? h("p", { class: "nota-trainer" }, es.note) : null),
-      h("div", { class: "precedente" },
-        prima
-          ? [h("span", {}, `Ultima volta ${kg(prima.carico)}${prima.ripetizioni ? ` × ${prima.ripetizioni}` : ""}, ${dataBreve(prima.data)}`),
-             h("button", { type: "button", class: "link",
-               onclick: () => { valori.carico = String(prima.carico).replace(".", ","); inputCarico.value = valori.carico; } },
-               "Usa lo stesso")]
-          : h("span", {}, "Prima volta: nessun carico precedente"),
-        giaFatto.length ? h("span", { class: "gia-fatto" },
-          `Già registrato in questa data: ${giaFatto.map((r) => kg(r.carico)).join(", ")}`) : null),
-      recupero,
-      nonCapito,
-      h("div", { class: "input-esercizio" },
-        h("label", { class: "campo campo-carico" },
-          h("span", { class: "etichetta" }, "Carico"),
-          h("div", { class: "con-unita" }, inputCarico, h("span", { class: "unita" }, "kg"))),
-        campo("Ripetizioni", h("input", { type: "text", inputmode: "numeric", placeholder: "—",
-          value: valori.ripetizioni, oninput: (e) => (valori.ripetizioni = e.target.value) })),
-        campo("Note", h("input", { type: "text", placeholder: "Facoltative",
-          value: valori.note, oninput: (e) => (valori.note = e.target.value) })))));
+  if (giorni.length > 1) {
+    if (giornoVisto !== "tutti" && !giorni.includes(giornoVisto)) giornoVisto = "tutti";
+    el.append(segmenti([{ valore: "tutti", etichetta: "Tutti" }, ...giorni.map((g) => ({ valore: g, etichetta: g }))],
+      giornoVisto, (g) => { giornoVisto = g; ctx.ricarica(); }, { nome: "giorno" }));
   }
 
-  const salva = async () => {
-    const righe = esercizi
-      .map((es) => ({ es, v: bozzaAllenamento.valori[es.id] || {} }))
-      .map(({ es, v }) => ({ es, carico: leggiNumero(v.carico), rip: leggiNumero(v.ripetizioni), note: (v.note || "").trim() }))
-      .filter((r) => r.carico !== null);
-    if (!righe.length) {
-      avviso("Scrivi il carico di almeno un esercizio");
-      return;
-    }
-    for (const r of righe) {
-      await ctx.db.aggiungi(REGISTRO, {
-        data: bozzaAllenamento.data, esercizio: r.es.nome, carico: r.carico,
-        ripetizioni: r.rip !== null ? Math.round(r.rip) : null, note: r.note,
-      });
-      delete bozzaAllenamento.valori[r.es.id];
-      delete bozzaAllenamento.serie[r.es.id];
-    }
-    avviso(righe.length === 1 ? "Salvato 1 esercizio" : `Salvati ${righe.length} esercizi`);
-    ctx.ricarica();
-  };
+  for (const g of giorni.filter((x) => giornoVisto === "tutti" || x === giornoVisto)) {
+    if (giorni.length > 1) el.append(h("h3", { class: "titolo-giorno" }, g));
+    el.append(h("ul", { class: "elenco" }, scheda.esercizi.filter((e) => e.giorno === g).map((es) => {
+      const [ultimo, precedente] = storicoDi(es.nome);
+      const letti = timer.leggiDurata(es.recupero);
+      const secondi = letti || RECUPERO_PREDEFINITO;
 
-  el.append(lista,
-    h("p", { class: "nota" }, "Scrivi il carico della serie più pesante. Gli esercizi lasciati vuoti non vengono salvati."),
-    h("div", { class: "azione-fissa" },
-      h("button", { class: "primario", type: "button", onclick: salva }, "Salva allenamento")));
+      const testa = h("div", { class: "carico-testa" },
+        h("div", { class: "riga-testo" },
+          h("span", { class: "riga-titolo" }, es.nome),
+          h("span", { class: "riga-sotto" }, obiettivo(es))),
+        h("div", { class: "carico-ultimo" },
+          h("span", { class: "cifra" }, ultimo ? kg(ultimo.carico) + (ultimo.ripetizioni ? ` × ${ultimo.ripetizioni}` : "") : "—"),
+          h("span", { class: "riga-sotto" }, ultimo ? [
+            dataBreve(ultimo.data),
+            precedente && ultimo.carico !== precedente.carico ? " " : null,
+            precedente && ultimo.carico !== precedente.carico ? variazione(ultimo.carico - precedente.carico, "kg", "su") : null,
+          ] : "Nessun carico")));
+
+      const azioni = h("div", { class: "carico-azioni" },
+        h("button", { type: "button", class: "recupero-piccolo", "aria-label": `Avvia il recupero di ${es.nome}: ${timer.formato(secondi * 1000)}`,
+          onclick: () => {
+            timer.sbloccaAudio();
+            timer.avvia("recupero", secondi * 1000, { etichetta: `Recupero: ${es.nome}`, link: "#/palestra/carichi", controlli: "regola" });
+          } }, h("span", { "aria-hidden": "true" }, "▶ "), timer.formato(secondi * 1000)),
+        h("button", { type: "button", class: "secondario aggiorna-carico",
+          onclick: () => { inAggiornamento = inAggiornamento === es.id ? null : es.id; ctx.ricarica(); } },
+          ultimo ? "Aggiorna" : "Segna il carico"));
+
+      const avvisoRecupero = es.recupero && !letti
+        ? h("p", { class: "avviso-recupero" },
+            `Non riesco a leggere il recupero "${es.recupero}": uso ${timer.formato(RECUPERO_PREDEFINITO * 1000)}. Correggilo nella scheda.`)
+        : null;
+
+      let modulo = null;
+      if (inAggiornamento === es.id) {
+        const carico = inputNumero({ class: "carico", value: ultimo ? String(ultimo.carico).replace(".", ",") : "",
+          placeholder: "—", "aria-label": `Nuovo carico per ${es.nome} in kg` });
+        const rip = h("input", { type: "text", inputmode: "numeric", placeholder: "—",
+          value: ultimo?.ripetizioni ?? "", "aria-label": "Ripetizioni" });
+        modulo = h("div", { class: "modifica" },
+          h("div", { class: "griglia-modifica" },
+            h("label", { class: "campo campo-carico" }, h("span", { class: "etichetta" }, "Carico"),
+              h("div", { class: "con-unita" }, carico, h("span", { class: "unita" }, "kg"))),
+            h("label", { class: "campo" }, h("span", { class: "etichetta" }, "Ripetizioni"), rip)),
+          h("div", { class: "azioni-modifica" },
+            h("button", { type: "button", class: "secondario", onclick: () => { inAggiornamento = null; ctx.ricarica(); } }, "Annulla"),
+            h("button", { type: "button", class: "primario", onclick: async () => {
+              const c = leggiNumero(carico.value), r = leggiNumero(rip.value);
+              if (c === null || c < 0) { avviso("Scrivi il carico in kg"); carico.focus(); return; }
+              const voce = { data: oggi(), esercizio: es.nome, carico: c, ripetizioni: r !== null ? Math.round(r) : null, note: "" };
+              // Se oggi l'avevi già aggiornato, correggo quello invece di aggiungerne un altro
+              const diOggi = storicoDi(es.nome).find((x) => x.data === oggi());
+              if (diOggi) await ctx.db.aggiorna({ ...diOggi, ...voce });
+              else await ctx.db.aggiungi(REGISTRO, voce);
+              inAggiornamento = null;
+              avviso(`${es.nome}: ${kg(c)}`);
+              ctx.ricarica();
+            } }, "Salva")));
+        setTimeout(() => carico.focus(), 50);
+      }
+      return h("li", { class: "carico-riga" }, testa, azioni, avvisoRecupero, modulo);
+    })));
+  }
+  el.append(h("p", { class: "nota" }, "Quando alzi il carico tocca Aggiorna: il nuovo valore vale da oggi e lo ritrovi nei Progressi."));
 }
 
 // ================================================================ PROGRESSI
 async function progressi(el, ctx) {
   const registro = await leggiRegistro(ctx.db);
   if (!registro.length) {
-    el.append(vuoto("Qui vedrai i progressi dopo il primo allenamento registrato.",
-      h("a", { class: "bottone", href: "#/palestra/allenamento" }, "Vai all'allenamento")));
+    el.append(vuoto("Qui vedrai i progressi dopo aver segnato i primi carichi.",
+      h("a", { class: "bottone", href: "#/palestra/carichi" }, "Segna i carichi")));
     return;
   }
   // Un nome per esercizio (la grafia più recente), in ordine alfabetico
@@ -284,6 +254,32 @@ async function progressi(el, ctx) {
 async function misure(el, ctx) {
   const storico = await leggiMisure(ctx.db);
 
+  /** Una sola voce per data: se esiste già, la completa con i nuovi valori. */
+  const registra = async (data, valori) => {
+    const esistente = storico.find((s) => s.data === data);
+    if (esistente) await ctx.db.aggiorna({ ...esistente, valori: { ...esistente.valori, ...valori } });
+    else await ctx.db.aggiungi(MISURE_DB, { data, valori });
+  };
+
+  // ---- Pesata di casa: veloce, solo il peso
+  const salvaPesata = async () => {
+    const v = leggiNumero(bozzaPesata.peso);
+    if (v === null || v <= 0) { avviso("Scrivi il peso in kg"); return; }
+    await registra(bozzaPesata.data, { [PESO_CASA]: v });
+    bozzaPesata = { data: oggi(), peso: "" };
+    avviso("Peso di casa salvato");
+    ctx.ricarica();
+  };
+  el.append(h("section", { class: "gruppo" },
+    h("h2", { class: "nel-gruppo" }, "Pesata di casa"),
+    h("div", { class: "due-colonne" },
+      campo("Peso (kg)", inputNumero({ placeholder: "—", value: bozzaPesata.peso,
+        oninput: (e) => (bozzaPesata.peso = e.target.value) })),
+      campo("Data", h("input", { type: "date", value: bozzaPesata.data,
+        onchange: (e) => (bozzaPesata.data = e.target.value || oggi()) }))),
+    h("button", { class: "primario", type: "button", onclick: salvaPesata }, "Salva peso")));
+
+  // ---- Misure del nutrizionista
   const salva = async () => {
     const valori = {};
     for (const m of MISURE) {
@@ -294,17 +290,13 @@ async function misure(el, ctx) {
       avviso("Compila almeno una misura");
       return;
     }
-    // Una sola misurazione per data: se esiste già, la completa
-    const esistente = storico.find((s) => s.data === bozzaMisure.data);
-    if (esistente) await ctx.db.aggiorna({ ...esistente, valori: { ...esistente.valori, ...valori } });
-    else await ctx.db.aggiungi(MISURE_DB, { data: bozzaMisure.data, valori });
+    await registra(bozzaMisure.data, valori);
     bozzaMisure = { data: oggi(), valori: {} };
     avviso("Misure salvate");
     ctx.ricarica();
   };
-
-  el.append(h("section", { class: "gruppo" },
-    h("h2", { class: "nel-gruppo" }, "Nuova misurazione"),
+  el.append(h("details", { class: "gruppo apribile", open: !storico.some((s) => MISURE.some((m) => s.valori[m.chiave] !== undefined)) },
+    h("summary", {}, "Misure dal nutrizionista"),
     campo("Data", h("input", { type: "date", value: bozzaMisure.data,
       onchange: (e) => (bozzaMisure.data = e.target.value || oggi()) })),
     h("div", { class: "due-colonne" }, MISURE.map((m) =>
@@ -314,10 +306,29 @@ async function misure(el, ctx) {
     h("button", { class: "primario", type: "button", onclick: salva }, "Salva misure")));
 
   if (!storico.length) return;
+  const puntiDi = (k) => storico.filter((s) => s.valori[k] !== undefined).map((s) => ({ x: s.data, y: s.valori[k] }));
 
-  for (const m of MISURE) {
-    const punti = storico.filter((s) => s.valori[m.chiave] !== undefined)
-      .map((s) => ({ x: s.data, y: s.valori[m.chiave] }));
+  // ---- Peso: le due bilance nello stesso grafico
+  const casa = puntiDi(PESO_CASA), nutr = puntiDi("peso");
+  if (casa.length || nutr.length) {
+    const riquadro = (nome, punti) => punti.length
+      ? h("div", { class: "cifra-grande" },
+          h("span", { class: "etichetta" }, nome),
+          h("span", { class: "valore" }, kg(punti.at(-1).y)),
+          punti.length > 1 ? variazione(punti.at(-1).y - punti[0].y, "kg", null) : null,
+          h("span", { class: "nota" }, punti.length > 1 ? `${dataBreve(punti.at(-1).x)}, dal ${dataBreve(punti[0].x)}` : dataBreve(punti.at(-1).x)))
+      : null;
+    el.append(h("section", { class: "gruppo misura" },
+      h("div", { class: "due-colonne" }, riquadro("Bilancia di casa", casa), riquadro("Nutrizionista", nutr)),
+      graficoLinee([
+        { nome: "Bilancia di casa", punti: casa, classe: "b" },
+        { nome: "Nutrizionista", punti: nutr },
+      ], { unita: "kg" })));
+  }
+
+  // ---- Le altre misure del nutrizionista
+  for (const m of MISURE.filter((x) => x.chiave !== "peso")) {
+    const punti = puntiDi(m.chiave);
     if (!punti.length) continue;
     const ultimo = punti.at(-1).y;
     el.append(h("section", { class: "gruppo misura" },
@@ -329,13 +340,18 @@ async function misure(el, ctx) {
       graficoLinea(punti, { unita: m.unita })));
   }
 
+  const descrivi = (s) => [
+    s.valori[PESO_CASA] !== undefined ? `Casa ${numero(s.valori[PESO_CASA])} kg` : null,
+    ...MISURE.filter((m) => s.valori[m.chiave] !== undefined)
+      .map((m) => `${m.chiave === "peso" ? "Peso nutrizionista" : m.nome} ${numero(s.valori[m.chiave])} ${m.unita}`),
+  ].filter(Boolean).join(", ");
+
   el.append(h("h2", {}, "Storico"),
     h("ul", { class: "elenco" }, [...storico].reverse().map((s) =>
       h("li", { class: "riga" },
         h("div", { class: "riga-testo" },
           h("span", { class: "riga-titolo" }, dataBreve(s.data)),
-          h("span", { class: "riga-sotto" }, MISURE.filter((m) => s.valori[m.chiave] !== undefined)
-            .map((m) => `${m.nome} ${numero(s.valori[m.chiave])} ${m.unita}`).join(", "))),
+          h("span", { class: "riga-sotto" }, descrivi(s))),
         h("button", { class: "elimina", type: "button", "aria-label": `Elimina misure del ${dataBreve(s.data)}`,
           onclick: async () => {
             if (await conferma(`Eliminare le misure del ${dataBreve(s.data)}?`)) {
@@ -492,16 +508,21 @@ async function schede(el, ctx) {
 async function riepilogo(ctx) {
   const storico = await leggiMisure(ctx.db);
   const registro = await leggiRegistro(ctx.db);
-  const pesi = storico.filter((s) => s.valori.peso !== undefined);
-  const ultimoAll = registro[0]?.data;
-  const quando = ultimoAll === undefined ? "Mai" : giorniFa(ultimoAll) === 0 ? "Oggi"
-    : giorniFa(ultimoAll) === 1 ? "Ieri" : `${giorniFa(ultimoAll)} giorni fa`;
+  // Il peso più recente, da qualunque bilancia
+  const pesate = storico.flatMap((s) => [
+    s.valori[PESO_CASA] !== undefined ? { data: s.data, peso: s.valori[PESO_CASA], fonte: "casa" } : null,
+    s.valori.peso !== undefined ? { data: s.data, peso: s.valori.peso, fonte: "nutrizionista" } : null,
+  ].filter(Boolean)).sort((a, b) => a.data.localeCompare(b.data));
+  const ultimaPesata = pesate.at(-1);
+  const ultimo = registro[0]?.data;
+  const quando = ultimo === undefined ? "Mai" : giorniFa(ultimo) === 0 ? "Oggi"
+    : giorniFa(ultimo) === 1 ? "Ieri" : `${giorniFa(ultimo)} giorni fa`;
   return h("div", { class: "corpo-home" },
     h("div", { class: "due-colonne" },
-      h("div", {}, h("span", { class: "etichetta" }, "Peso"),
-        h("span", { class: "cifra" }, pesi.length ? kg(pesi.at(-1).valori.peso) : "—")),
-      h("div", {}, h("span", { class: "etichetta" }, "Ultimo allenamento"), h("span", { class: "cifra" }, quando))),
-    h("a", { class: "bottone", href: "#/palestra/allenamento" }, "Inizia allenamento"));
+      h("div", {}, h("span", { class: "etichetta" }, ultimaPesata ? `Peso (${ultimaPesata.fonte})` : "Peso"),
+        h("span", { class: "cifra" }, ultimaPesata ? kg(ultimaPesata.peso) : "—")),
+      h("div", {}, h("span", { class: "etichetta" }, "Ultimo carico aggiornato"), h("span", { class: "cifra" }, quando))),
+    h("a", { class: "bottone", href: "#/palestra/carichi" }, "Vedi i carichi"));
 }
 
 export default {
@@ -510,7 +531,7 @@ export default {
   colore: "var(--palestra)",
   icona: '<svg viewBox="0 0 24 24"><path d="M6.5 6.5v11M3.5 9.5v5M17.5 6.5v11M20.5 9.5v5M6.5 12h11"/></svg>',
   sezioni: [
-    { id: "allenamento", nome: "Allenamento", render: allenamento },
+    { id: "carichi", nome: "Carichi", render: carichi },
     { id: "progressi", nome: "Progressi", render: progressi },
     { id: "misure", nome: "Misure", render: misure },
     { id: "schede", nome: "Schede", render: schede },
